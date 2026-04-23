@@ -1,0 +1,8 @@
+# Requirements for PyQtGraph version of the GUI
+PyQt5>=5.15.0
+pyqtgraph>=0.13.0
+numpy>=1.20.0
+pandas>=1.3.0
+pyserial>=3.5
+openpyxl>=3.0.0
+matplotlib>=3.5.0
