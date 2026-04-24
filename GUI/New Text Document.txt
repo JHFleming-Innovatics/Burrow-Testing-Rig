@@ -1,0 +1,5 @@
+temp_logs
+reports
+dist
+build
+__pycache__

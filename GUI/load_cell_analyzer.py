@@ -1535,7 +1535,7 @@ class AnalyzerWindow(QtWidgets.QMainWindow):
     def _efficiency_compensated_array(self, ds: Dataset,
                                       col: str) -> np.ndarray:
         y_raw = ds.df[col].to_numpy(dtype=float)
-        if self._dut_type == "Drill":
+        if self._dut_type in ("Drill", "Craniotome"):
             return y_raw
         timing = self._ds_timing(ds)
         if timing is None:
@@ -2039,7 +2039,7 @@ class AnalyzerWindow(QtWidgets.QMainWindow):
 
         # Activate gradient compensation on the plots so they reflect the
         # same compensated data that was used for the efficiency calculation.
-        if self._dut_type != "Drill" and not self._gradient_active:
+        if self._dut_type not in ("Drill", "Craniotome") and not self._gradient_active:
             self._gradient_active = True
             self.btn_clear_gradient.setEnabled(True)
             self._replot_all()
@@ -2116,12 +2116,14 @@ class AnalyzerWindow(QtWidgets.QMainWindow):
             force_dist_integral  = force_time_integral * feed_rate
             U                    = force_dist_integral / volume
             U_mm3                = U * 1e-3
+            avg_force = float(np.mean(f_eff)) if self._dut_type == "Craniotome" else None
             results.append({
-                "label": ds.label,
-                "major": ds.major_category,
-                "sub":   ds.sub_category,
-                "U":     U,
-                "U_mm3": U_mm3,
+                "label":     ds.label,
+                "major":     ds.major_category,
+                "sub":       ds.sub_category,
+                "U":         U,
+                "U_mm3":     U_mm3,
+                "avg_force": avg_force,
             })
         return results
 
@@ -2154,7 +2156,8 @@ class AnalyzerWindow(QtWidgets.QMainWindow):
                 "Check Properties (groove widths, etc.) and try again.")
             return
 
-        is_drill = (self._dut_type == "Drill")
+        is_drill       = (self._dut_type == "Drill")
+        is_craniotome  = (self._dut_type == "Craniotome")
 
         # ---- Parse filenames and group by (SKU, SampleID) ----------------
         groups: dict = {}        # (sku, sid) -> list of entry dicts
@@ -2165,9 +2168,10 @@ class AnalyzerWindow(QtWidgets.QMainWindow):
             if m:
                 key = (m.group("sku"), m.group("sid"))
                 entry = {
-                    "sub":   (m.group("sub") or "").upper(),
-                    "U_mm3": r["U_mm3"],
-                    "_ts":   m.group("ts"),
+                    "sub":       (m.group("sub") or "").upper(),
+                    "U_mm3":     r["U_mm3"],
+                    "avg_force": r.get("avg_force"),
+                    "_ts":       m.group("ts"),
                 }
                 groups.setdefault(key, []).append(entry)
             else:
@@ -2229,8 +2233,40 @@ class AnalyzerWindow(QtWidgets.QMainWindow):
                     u_vals.append(u_val)
                 _write_avg(row_idx, 3 + max_cuts, u_vals)
 
+        elif is_craniotome:
+            # ---- Craniotome layout: one Avg Force column per sub-category -
+            used_subs = set()
+            for entries in groups.values():
+                for e in entries:
+                    if e["sub"]:
+                        used_subs.add(e["sub"])
+            _sub_order = [s for s in SUB_CATEGORIES
+                          if s in used_subs and s != "Uncategorized"]
+
+            headers = ["SKU", "Sample ID"]
+            for sub in _sub_order:
+                headers.append(f"{sub}  Avg Force (N)")
+            headers.append("Avg Force (N)")
+            _write_header(headers)
+
+            for row_idx, (key, entries) in enumerate(
+                    sorted(groups.items()), start=2):
+                sku, sid = key
+                ws.cell(row=row_idx, column=1, value=sku)
+                ws.cell(row=row_idx, column=2, value=sid)
+                # Map sub-cat -> avg_force (last entry wins if duplicated)
+                sub_map = {e["sub"]: e["avg_force"] for e in entries if e["sub"]}
+                f_vals = []
+                for ci, sub in enumerate(_sub_order, start=3):
+                    f_val = sub_map.get(sub)
+                    if f_val is not None:
+                        c = ws.cell(row=row_idx, column=ci, value=f_val)
+                        c.number_format = num_fmt
+                        f_vals.append(f_val)
+                _write_avg(row_idx, 2 + len(_sub_order) + 1, f_vals)
+
         else:
-            # ---- Bur / Craniotome layout: one column per sub-category -----
+            # ---- Bur layout: one U column per sub-category ---------------
             # Determine which sub-categories appear, in canonical order
             used_subs = set()
             for entries in groups.values():
@@ -2271,7 +2307,8 @@ class AnalyzerWindow(QtWidgets.QMainWindow):
             for r in fallback:
                 ws.cell(row=next_row, column=1, value=r["label"])
                 ws.cell(row=next_row, column=2, value=r["sub"])
-                c = ws.cell(row=next_row, column=3, value=r["U_mm3"])
+                val = r.get("avg_force") if is_craniotome else r["U_mm3"]
+                c = ws.cell(row=next_row, column=3, value=val)
                 c.number_format = num_fmt
                 next_row += 1
 
